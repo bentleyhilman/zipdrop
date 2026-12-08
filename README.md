@@ -2,21 +2,17 @@
 
 Send a file between two devices with a 3-letter code or a QR scan.
 
-## How it works (v13)
+## How it works (v14)
 
-Everything runs on Bentley's own server — no PeerJS cloud, no Firebase.
+Everything runs on Bentley's own server — no PeerJS cloud, no Firebase,
+no direct device-to-device connection. Every transfer goes through the
+server, over the internet:
 
 - The page is served by a small Python (aiohttp) server in `server/`,
-  which also coordinates connections over a WebSocket.
-- The two devices first try a **direct WebRTC connection** (fast, stays
-  on the local Wi-Fi when both devices are on it). The receiver gives
-  the direct connection a real chance (10s, plus ICE failure detection)
-  before giving up on it — that patience is what fixed the old
-  "sometimes doesn't detect the other device" problem, which was the
-  old 3-second PeerJS-cloud race.
-- If a direct connection can't be made, the file goes through the
-  **server relay**: the sender uploads it to the server in 4 MB parts,
-  the receiver streams it down. Files are stored on disk, so there is
+  which also coordinates the two devices over a WebSocket (that's how
+  a wrong code gets an instant "sender not found" instead of a hang).
+- The sender uploads the file to the server in 4 MB parts; the
+  receiver streams it down. Files are stored on disk, so there is
   **no file size limit** (the old 10 MB internet cap is gone). Relay
   files are deleted as soon as they've been downloaded.
 

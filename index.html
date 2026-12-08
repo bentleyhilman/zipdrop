@@ -269,10 +269,11 @@
     </div>
 
     <script>
-        // ZipDrop transport (v13): signaling + relay run on Bentley's own
-        // server. WebRTC carries the file directly when it can (same Wi-Fi
-        // or across the internet); the server relay is the fallback and has
-        // no file size limit.
+        // ZipDrop transport (v14): everything runs through Bentley's own
+        // server. The server coordinates the two devices over a WebSocket
+        // and relays the file itself — sender uploads in parts, receiver
+        // streams it down. Files sit on disk server-side, so there is no
+        // file size limit.
         const SERVER_ORIGIN = 'https://benleeservers.taild1044c.ts.net:8080';
         const ON_SERVER = location.origin === SERVER_ORIGIN
             || location.hostname === 'localhost'
@@ -282,32 +283,14 @@
         const WS_URL = (API ? API.replace('https:', 'wss:').replace('http:', 'ws:')
             : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws';
 
-        const CHUNK_SIZE = 64 * 1024;
         const RELAY_PART_SIZE = 4 * 1024 * 1024;
-        const P2P_TIMEOUT_MS = 10000;
-        const ICE_CONFIG = {
-            iceServers: [
-                { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }
-            ]
-        };
 
         let ws = null;
-        let pc = null;
-        let dc = null;
         let role = null;               // 'host' | 'guest'
         let fileToShare = null;
         let currentCode = '';
-        let p2pOpen = false;
         let transferDone = false;
         let relayStarted = false;
-        let p2pTimer = null;
-        let iceQueue = [];
-        let remoteSet = false;
-
-        // Receiver state
-        let recvChunks = [];
-        let recvMeta = null;
-        let recvBytes = 0;
 
         const dragOverlay = document.getElementById('dragOverlay');
         const fileInput = document.getElementById('fileInput');
@@ -394,11 +377,8 @@
                     renderCodeScreen();
                     wsSend({ type: 'host', code: currentCode });
                     break;
-                case 'guest-joined':
-                    if (role === 'host') startHostP2P();
-                    break;
-                case 'guest-left':
-                    if (role === 'host' && !transferDone) closeP2P();
+                case 'joined':
+                    if (role === 'guest') requestFile();
                     break;
                 case 'host-left':
                     if (role === 'guest' && !transferDone) {
@@ -412,9 +392,6 @@
                         resetToHome();
                     }
                     break;
-                case 'signal':
-                    handleSignal(msg.payload);
-                    break;
                 case 'relay-request':
                     if (role === 'host' && !relayStarted && !transferDone) uploadViaRelay();
                     break;
@@ -422,130 +399,6 @@
                     if (role === 'guest' && !transferDone) downloadViaRelay(msg);
                     break;
             }
-        }
-
-        // ---------- WebRTC ----------
-
-        function makePeerConnection() {
-            closeP2P();
-            pc = new RTCPeerConnection(ICE_CONFIG);
-            iceQueue = [];
-            remoteSet = false;
-            pc.onicecandidate = (e) => {
-                if (e.candidate) wsSend({ type: 'signal', payload: { kind: 'ice', candidate: e.candidate.toJSON() } });
-            };
-            pc.oniceconnectionstatechange = () => {
-                if (!pc) return;
-                if (pc.iceConnectionState === 'failed' && role === 'guest' && !p2pOpen && !transferDone) {
-                    fallbackToRelay();
-                }
-            };
-            return pc;
-        }
-
-        async function handleSignal(payload) {
-            if (!payload) return;
-            if (!pc) makePeerConnection();
-            try {
-                if (payload.kind === 'offer') {
-                    await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-                    remoteSet = true;
-                    flushIceQueue();
-                    const answer = await pc.createAnswer();
-                    await pc.setLocalDescription(answer);
-                    wsSend({ type: 'signal', payload: { kind: 'answer', sdp: pc.localDescription.toJSON() } });
-                } else if (payload.kind === 'answer') {
-                    await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-                    remoteSet = true;
-                    flushIceQueue();
-                } else if (payload.kind === 'ice') {
-                    if (remoteSet) {
-                        await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-                    } else {
-                        iceQueue.push(payload.candidate);
-                    }
-                }
-            } catch (err) {
-                // A failed negotiation on the guest side falls back to relay.
-                if (role === 'guest' && !p2pOpen && !transferDone) fallbackToRelay();
-            }
-        }
-
-        async function flushIceQueue() {
-            for (const c of iceQueue) {
-                try { await pc.addIceCandidate(new RTCIceCandidate(c)); } catch {}
-            }
-            iceQueue = [];
-        }
-
-        function wireDataChannel(channel) {
-            dc = channel;
-            dc.binaryType = 'arraybuffer';
-            dc.onopen = () => {
-                p2pOpen = true;
-                if (p2pTimer) { clearTimeout(p2pTimer); p2pTimer = null; }
-                if (role === 'host') {
-                    sendFileP2P();
-                } else {
-                    showScreen('screenTransferring');
-                    document.getElementById('transferLabel').innerText = 'Downloading (Local Wi-Fi)...';
-                }
-            };
-            dc.onmessage = (e) => {
-                if (role !== 'guest') return;
-                if (typeof e.data === 'string') {
-                    try {
-                        const meta = JSON.parse(e.data);
-                        if (meta.type === 'meta') recvMeta = meta;
-                    } catch {}
-                    return;
-                }
-                recvChunks.push(e.data);
-                recvBytes += e.data.byteLength;
-                if (recvMeta) {
-                    setProgress((recvBytes / recvMeta.filesize) * 100);
-                    if (recvBytes >= recvMeta.filesize) {
-                        transferDone = true;
-                        triggerDownload(new Blob(recvChunks, { type: recvMeta.filetype }), recvMeta.filename);
-                    }
-                }
-            };
-            dc.onclose = () => { p2pOpen = false; };
-        }
-
-        async function sendFileP2P() {
-            if (!dc || dc.readyState !== 'open' || !fileToShare) return;
-            showScreen('screenTransferring');
-            document.getElementById('transferLabel').innerText = 'Sending (Local Wi-Fi)...';
-
-            dc.send(JSON.stringify({
-                type: 'meta',
-                filename: fileToShare.name,
-                filetype: fileToShare.type,
-                filesize: fileToShare.size
-            }));
-
-            let offset = 0;
-            const totalSize = fileToShare.size;
-            while (offset < totalSize) {
-                if (dc.bufferedAmount > 8 * 1024 * 1024) {
-                    await new Promise(r => setTimeout(r, 50));
-                    continue;
-                }
-                const slice = fileToShare.slice(offset, offset + CHUNK_SIZE);
-                const buffer = await slice.arrayBuffer();
-                dc.send(buffer);
-                offset += CHUNK_SIZE;
-                setProgress((offset / totalSize) * 100);
-            }
-            transferDone = true;
-            showScreen('screenSendSuccess');
-        }
-
-        function closeP2P() {
-            if (dc) { try { dc.close(); } catch {} dc = null; }
-            if (pc) { try { pc.close(); } catch {} pc = null; }
-            p2pOpen = false;
         }
 
         // ---------- Hosting (sender) ----------
@@ -579,23 +432,12 @@
             startHosting();
         }
 
-        async function startHostP2P() {
-            if (transferDone || relayStarted) return;
-            makePeerConnection();
-            const channel = pc.createDataChannel('file');
-            wireDataChannel(channel);
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            wsSend({ type: 'signal', payload: { kind: 'offer', sdp: pc.localDescription.toJSON() } });
-        }
-
         // ---------- Relay (sender upload) ----------
 
         async function uploadViaRelay() {
             relayStarted = true;
-            closeP2P();
             showScreen('screenTransferring');
-            document.getElementById('transferLabel').innerText = 'Sending (Server Relay)...';
+            document.getElementById('transferLabel').innerText = 'Sending...';
             setProgress(0);
             try {
                 const total = fileToShare.size;
@@ -635,29 +477,15 @@
             currentCode = code;
             transferDone = false;
             relayStarted = false;
-            recvChunks = [];
-            recvMeta = null;
-            recvBytes = 0;
             showScreen('screenConnecting');
-            document.getElementById('connectingText').innerText = 'Checking local Wi-Fi...';
-            connectWs(() => {
-                wsSend({ type: 'join', code });
-                makePeerConnection();
-                pc.ondatachannel = (e) => wireDataChannel(e.channel);
-                // Give the direct connection a real chance before relaying.
-                p2pTimer = setTimeout(() => {
-                    if (!p2pOpen && !transferDone) fallbackToRelay();
-                }, P2P_TIMEOUT_MS);
-            });
+            document.getElementById('connectingText').innerText = 'Contacting sender...';
+            connectWs(() => wsSend({ type: 'join', code }));
         }
 
-        function fallbackToRelay() {
+        function requestFile() {
             if (relayStarted || transferDone) return;
             relayStarted = true;
-            if (p2pTimer) { clearTimeout(p2pTimer); p2pTimer = null; }
-            closeP2P();
-            document.getElementById('connectingText').innerText = 'Switching to server relay...';
-            showScreen('screenConnecting');
+            document.getElementById('connectingText').innerText = 'Waiting for sender to upload...';
             wsSend({ type: 'relay-request' });
             // Safety net: if the host never delivers, don't hang forever.
             setTimeout(() => {
@@ -670,7 +498,7 @@
 
         async function downloadViaRelay(meta) {
             showScreen('screenTransferring');
-            document.getElementById('transferLabel').innerText = 'Downloading (Server Relay)...';
+            document.getElementById('transferLabel').innerText = 'Downloading...';
             setProgress(0);
             try {
                 const res = await fetch(`${API}/relay/${currentCode}/file`);
@@ -709,8 +537,6 @@
         }
 
         function closeConnection() {
-            if (p2pTimer) { clearTimeout(p2pTimer); p2pTimer = null; }
-            closeP2P();
             if (ws) { try { ws.close(); } catch {} ws = null; }
         }
 
