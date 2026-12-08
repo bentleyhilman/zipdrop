@@ -67,6 +67,24 @@ def drop_room(code):
             pass
 
 
+@web.middleware
+async def cors_middleware(request, handler):
+    """Allow the GitHub Pages copy of the page to use this server too.
+    ZipDrop's security model is the 3-letter code, so any origin may call."""
+    if request.method == "OPTIONS":
+        resp = web.Response()
+    else:
+        try:
+            resp = await handler(request)
+        except web.HTTPException as e:
+            resp = e
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    resp.headers["Access-Control-Max-Age"] = "86400"
+    return resp
+
+
 async def ws_handler(request):
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
@@ -208,6 +226,7 @@ async def relay_file(request):
         headers={
             "Content-Type": room.relay_meta["filetype"],
             "Content-Length": str(size),
+            "Access-Control-Allow-Origin": "*",
         }
     )
     await resp.prepare(request)
@@ -271,7 +290,9 @@ async def on_cleanup(app):
 
 
 def main():
-    app = web.Application(client_max_size=1024 * 1024 * 1024)
+    app = web.Application(
+        client_max_size=1024 * 1024 * 1024, middlewares=[cors_middleware]
+    )
     app.router.add_get("/", index)
     app.router.add_get("/apple-touch-icon.png", icon)
     app.router.add_get("/api/health", health)
