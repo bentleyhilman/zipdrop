@@ -24,9 +24,11 @@ On the server PC (benleeservers):
 ~/Desktop/zipdrop-server/run.sh   # supervisor loop, port 8465
 ```
 
-Exposed publicly via Tailscale Funnel on port 10000:
-https://benleeservers.taild1044c.ts.net:10000
-(Funnel only exposes 443, 8443 and 10000 publicly — 8080 answered
-inside the house but not from the internet.)
+Exposed publicly via Tailscale Funnel on port 8443:
+https://benleeservers.taild1044c.ts.net:8443
+(Funnel only exposes 443, 8443 and 10000 publicly — it started on
+8080, which answered inside the house but not from the internet,
+then spent a day on 10000 before moving to 8443 on 2026-12-09.
+Port 10000 is now the general benleeservers hub page.)
 
 Env vars: `ZD_PORT` (default 8465), `ZD_DATA` (relay temp dir).
