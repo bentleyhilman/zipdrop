@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ZipDrop</title>
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <style>
         :root {
@@ -274,14 +274,19 @@
         // and relays the file itself — sender uploads in parts, receiver
         // streams it down. Files sit on disk server-side, so there is no
         // file size limit.
-        const SERVER_ORIGIN = 'https://benleeservers.taild1044c.ts.net:8443';
-        const ON_SERVER = location.origin === SERVER_ORIGIN
+        const SERVER_ORIGIN = 'https://benleeservers.taild1044c.ts.net:10000/zipdrop';
+        const ON_SERVER = location.origin === new URL(SERVER_ORIGIN).origin
             || location.hostname === 'localhost'
             || location.hostname === '127.0.0.1';
-        const API = ON_SERVER ? '' : SERVER_ORIGIN;
+        // On the server the app can live under a path mount (e.g. /zipdrop
+        // on the hub address) — derive the base from the page's own path so
+        // API and WebSocket calls stay underneath it.
+        const APP_BASE = location.pathname.replace(/\/?$/, '').replace(/\/index\.html$/, '');
+        const API = ON_SERVER ? APP_BASE : SERVER_ORIGIN;
         const APP_URL = ON_SERVER ? location.href.split('?')[0] : SERVER_ORIGIN + '/';
-        const WS_URL = (API ? API.replace('https:', 'wss:').replace('http:', 'ws:')
-            : (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host) + '/ws';
+        const WS_URL = ON_SERVER
+            ? (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + APP_BASE + '/ws'
+            : SERVER_ORIGIN.replace('https:', 'wss:').replace('http:', 'ws:') + '/ws';
 
         const RELAY_PART_SIZE = 4 * 1024 * 1024;
 

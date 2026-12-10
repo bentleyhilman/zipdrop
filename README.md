@@ -24,11 +24,13 @@ On the server PC (benleeservers):
 ~/Desktop/zipdrop-server/run.sh   # supervisor loop, port 8465
 ```
 
-Exposed publicly via Tailscale Funnel on port 8443:
-https://benleeservers.taild1044c.ts.net:8443
+Exposed publicly as a path mount on the benleeservers hub address:
+https://benleeservers.taild1044c.ts.net:10000/zipdrop
 (Funnel only exposes 443, 8443 and 10000 publicly — it started on
 8080, which answered inside the house but not from the internet,
-then spent a day on 10000 before moving to 8443 on 2026-12-09.
-Port 10000 is now the general benleeservers hub page.)
+then moved 10000 → 8443 → and finally under the hub at
+10000/zipdrop, all on 2026-12-09. The client derives its API and
+WebSocket base from the page's own path, and the server registers
+its routes both at the root and under /zipdrop.)
 
 Env vars: `ZD_PORT` (default 8465), `ZD_DATA` (relay temp dir).
